@@ -1,0 +1,99 @@
+version: '3.9'
+
+services:
+  # ── MySQL ─────────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: taskflow-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: taskflow_ai
+      MYSQL_USER: taskflow
+      MYSQL_PASSWORD: taskflow_pass
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD","mysqladmin","ping","-h","localhost","-u","taskflow","-ptaskflow_pass"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ── Redis ──────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: taskflow-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      retries: 5
+
+  # ── FastAPI Backend ────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: taskflow-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL:         mysql+pymysql://taskflow:taskflow_pass@mysql:3306/taskflow_ai
+      REDIS_URL:            redis://redis:6379/0
+      CELERY_BROKER_URL:    redis://redis:6379/1
+      CELERY_RESULT_BACKEND:redis://redis:6379/2
+      OPENAI_API_KEY:       ${OPENAI_API_KEY:-sk-placeholder}
+      OPENAI_MODEL:         gpt-4o-mini
+      SECRET_KEY:           ${SECRET_KEY:-change-me-in-production-32chars-abc}
+      CORS_ORIGINS:         http://localhost:3000
+      DEBUG:                "false"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+
+  # ── Celery Worker ─────────────────────────────────────────────────────────
+  celery:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: taskflow-celery
+    restart: unless-stopped
+    command: celery -A app.celery_app worker --loglevel=info --concurrency=2
+    environment:
+      DATABASE_URL:         mysql+pymysql://taskflow:taskflow_pass@mysql:3306/taskflow_ai
+      REDIS_URL:            redis://redis:6379/0
+      CELERY_BROKER_URL:    redis://redis:6379/1
+      CELERY_RESULT_BACKEND:redis://redis:6379/2
+      OPENAI_API_KEY:       ${OPENAI_API_KEY:-sk-placeholder}
+    depends_on:
+      - backend
+      - redis
+
+  # ── Next.js Frontend ──────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: taskflow-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    depends_on:
+      - backend
+
+volumes:
+  mysql_data:
+  redis_data:
